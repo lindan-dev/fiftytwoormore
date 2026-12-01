@@ -784,6 +784,18 @@ export type Database = {
           target_user_id: string
         }[]
       }
+      admin_beta_users: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          created_at: string
+          email: string
+          is_beta: boolean
+          is_superuser: boolean
+          is_test: boolean
+          name: string
+          user_id: string
+        }[]
+      }
       admin_delete_preview: {
         Args: { _user_id: string }
         Returns: {
@@ -802,7 +814,40 @@ export type Database = {
           user_id: string
         }[]
       }
+      admin_flag_log_recent: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          action: string
+          actor_email: string
+          created_at: string
+          details: Json
+          target_user_id: string
+        }[]
+      }
+      admin_flags_list: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          applies_to: number
+          beta_members: number
+          key: string
+          mode: string
+          updated_at: string
+        }[]
+      }
       admin_is_superuser: { Args: Record<PropertyKey, never>; Returns: boolean }
+      admin_set_beta_user: {
+        Args: { p_on: boolean; p_user_id: string }
+        Returns: boolean
+      }
+      admin_set_flag: {
+        Args: { p_key: string; p_mode: string }
+        Returns: {
+          changed: boolean
+          key: string
+          mode: string
+          updated_at: string
+        }[]
+      }
       admin_stuck_users: {
         Args: Record<PropertyKey, never>
         Returns: {

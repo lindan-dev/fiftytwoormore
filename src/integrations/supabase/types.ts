@@ -27,6 +27,7 @@ export type Database = {
           notes: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           activity_date?: string
           created_at?: string
@@ -67,6 +68,7 @@ export type Database = {
           rule: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           alerted_at?: string
           rule: string
@@ -92,15 +94,16 @@ export type Database = {
           action: string
           actor_user_id: string | null
           created_at: string
-          details: Json
+          details: NonNullable<Json>
           id: string
           target_user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           actor_user_id?: string | null
           created_at?: string
-          details?: Json
+          details?: NonNullable<Json>
           id?: string
           target_user_id?: string | null
         }
@@ -108,7 +111,7 @@ export type Database = {
           action?: string
           actor_user_id?: string | null
           created_at?: string
-          details?: Json
+          details?: NonNullable<Json>
           id?: string
           target_user_id?: string | null
         }
@@ -137,6 +140,7 @@ export type Database = {
           period: string
           period_type: string
         }
+        ComputedFields: never
         Insert: {
           cohort_key: string
           computed_at?: string | null
@@ -175,6 +179,7 @@ export type Database = {
           sender_id: string
           status: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -207,6 +212,7 @@ export type Database = {
           user1_id: string
           user2_id: string
         }
+        ComputedFields: never
         Insert: {
           anniversary?: string | null
           created_at?: string
@@ -252,6 +258,7 @@ export type Database = {
           week_number: number
           year: number
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -300,6 +307,7 @@ export type Database = {
           user_id: string
           variant_key: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           event: string
@@ -338,6 +346,7 @@ export type Database = {
           mode: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           key: string
           mode?: string
@@ -369,6 +378,7 @@ export type Database = {
           user_id: string
           year_total: number | null
         }
+        ComputedFields: never
         Insert: {
           benchmark_opt_in?: boolean | null
           beta_partner_name?: string | null
@@ -417,7 +427,7 @@ export type Database = {
       }
       prompt_answers: {
         Row: {
-          answers: Json
+          answers: NonNullable<Json>
           created_at: string
           id: string
           partner_notified_at: string | null
@@ -425,8 +435,9 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
-          answers: Json
+          answers: NonNullable<Json>
           created_at?: string
           id?: string
           partner_notified_at?: string | null
@@ -435,7 +446,7 @@ export type Database = {
           user_id: string
         }
         Update: {
-          answers?: Json
+          answers?: NonNullable<Json>
           created_at?: string
           id?: string
           partner_notified_at?: string | null
@@ -468,6 +479,7 @@ export type Database = {
           prompt_id: string
           week_start: string
         }
+        ComputedFields: never
         Insert: {
           couple_id: string
           created_at?: string
@@ -508,6 +520,7 @@ export type Database = {
           sort_order: number
           text: string
         }
+        ComputedFields: never
         Insert: {
           active?: boolean
           category: string
@@ -539,6 +552,7 @@ export type Database = {
           week_number: number
           year: number
         }
+        ComputedFields: never
         Insert: {
           channel: string
           created_at?: string
@@ -582,6 +596,7 @@ export type Database = {
           updated_at: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_type?: string | null
@@ -614,6 +629,7 @@ export type Database = {
           updated_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           last_check_at?: string | null
           updated_at?: string | null
@@ -643,6 +659,7 @@ export type Database = {
           session_id: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           event_data?: Json | null
@@ -676,6 +693,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string | null
           id?: string
@@ -706,6 +724,7 @@ export type Database = {
           stage: string | null
           users: number | null
         }
+        ComputedFields: never
         Relationships: []
       }
       stuck_users: {
@@ -716,6 +735,7 @@ export type Database = {
           since: string | null
           user_id: string | null
         }
+        ComputedFields: never
         Relationships: []
       }
       user_funnel: {
@@ -736,12 +756,13 @@ export type Database = {
           stage_rank: number | null
           user_id: string | null
         }
+        ComputedFields: never
         Relationships: []
       }
     }
     Functions: {
       admin_all_users: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           created_at: string
           email: string
@@ -754,7 +775,7 @@ export type Database = {
         }[]
       }
       admin_audit_recent: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           action: string
           actor_email: string
@@ -781,9 +802,9 @@ export type Database = {
           user_id: string
         }[]
       }
-      admin_is_superuser: { Args: never; Returns: boolean }
+      admin_is_superuser: { Args: Record<PropertyKey, never>; Returns: boolean }
       admin_stuck_users: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           email: string | null
           name: string | null
@@ -799,7 +820,7 @@ export type Database = {
         }
       }
       admin_user_funnel: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           active_week2: boolean | null
           activity_count: number | null
@@ -840,8 +861,8 @@ export type Database = {
       }
       i_have_answered: { Args: { p_round_id: string }; Returns: boolean }
       is_beta_user_or_partner: { Args: { _user_id: string }; Returns: boolean }
-      my_couple_id: { Args: never; Returns: string }
-      question_state: { Args: never; Returns: Json }
+      my_couple_id: { Args: Record<PropertyKey, never>; Returns: string }
+      question_state: { Args: Record<PropertyKey, never>; Returns: Json }
       recent_signup_exists: { Args: { _email: string }; Returns: boolean }
       round_is_mine: { Args: { p_round_id: string }; Returns: boolean }
       submit_answers: {

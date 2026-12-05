@@ -359,6 +359,58 @@ export type Database = {
         }
         Relationships: []
       }
+      planned_moments: {
+        Row: {
+          completed_at: string | null
+          confirmed_at: string | null
+          couple_id: string
+          created_at: string
+          id: string
+          owner_notified_at: string | null
+          partner_notified_at: string | null
+          planned_date: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          completed_at?: string | null
+          confirmed_at?: string | null
+          couple_id: string
+          created_at?: string
+          id?: string
+          owner_notified_at?: string | null
+          partner_notified_at?: string | null
+          planned_date: string
+          user_id: string
+        }
+        Update: {
+          completed_at?: string | null
+          confirmed_at?: string | null
+          couple_id?: string
+          created_at?: string
+          id?: string
+          owner_notified_at?: string | null
+          partner_notified_at?: string | null
+          planned_date?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "planned_moments_couple_id_fkey"
+            columns: ["couple_id"]
+            isOneToOne: false
+            referencedRelation: "couples"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "planned_moments_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "user_funnel"
+            referencedColumns: ["user_id"]
+          },
+        ]
+      }
       profiles: {
         Row: {
           benchmark_opt_in: boolean | null
@@ -890,6 +942,18 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      check_moment_date: {
+        Args: {
+          p_couple_id: string
+          p_date: string
+          p_ignore_id: string
+          p_user_id: string
+        }
+        Returns: undefined
+      }
+      complete_moment: { Args: { p_id: string }; Returns: Json }
+      confirm_moment: { Args: { p_id: string }; Returns: Json }
+      couple_today: { Args: { p_couple_id: string }; Returns: string }
       couple_week_start: { Args: { p_couple_id: string }; Returns: string }
       feature_enabled: { Args: { flag_key: string }; Returns: boolean }
       feature_enabled_for: {
@@ -906,9 +970,14 @@ export type Database = {
       }
       i_have_answered: { Args: { p_round_id: string }; Returns: boolean }
       is_beta_user_or_partner: { Args: { _user_id: string }; Returns: boolean }
+      moment_last_day: { Args: { p_today: string }; Returns: string }
+      moments_state: { Args: Record<PropertyKey, never>; Returns: Json }
+      move_moment: { Args: { p_date: string; p_id: string }; Returns: Json }
       my_couple_id: { Args: Record<PropertyKey, never>; Returns: string }
+      plan_moment: { Args: { p_date: string }; Returns: Json }
       question_state: { Args: Record<PropertyKey, never>; Returns: Json }
       recent_signup_exists: { Args: { _email: string }; Returns: boolean }
+      remove_moment: { Args: { p_id: string }; Returns: Json }
       round_is_mine: { Args: { p_round_id: string }; Returns: boolean }
       submit_answers: {
         Args: { p_answers: Json; p_round_id: string }

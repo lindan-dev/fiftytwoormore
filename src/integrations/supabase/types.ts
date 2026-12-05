@@ -942,6 +942,10 @@ export type Database = {
           isSetofReturn: true
         }
       }
+      admin_weekly_metrics: {
+        Args: { p_now?: string; p_weeks?: number }
+        Returns: Json
+      }
       check_moment_date: {
         Args: {
           p_couple_id: string

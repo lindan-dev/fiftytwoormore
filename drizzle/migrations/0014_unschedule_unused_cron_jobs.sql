@@ -1,0 +1,50 @@
+-- Unschedule two cron jobs that no longer do useful work.
+-- Only the schedules are removed. The edge functions and all code stay in place.
+--
+-- To recreate a job, run its original statement below. The Authorization
+-- value was a hardcoded key in the original command and is left out here on
+-- purpose: replace <KEY> with a valid key (or switch to the x-cron-secret
+-- header read from vault, as the newer jobs do).
+--
+-- 1) notify-pending-invitations (was jobid 2, daily at 10:00 UTC)
+--
+--   SELECT cron.schedule(
+--     'notify-pending-invitations',
+--     '0 10 * * *',
+--     $cmd$
+--     SELECT
+--       net.http_post(
+--           url:='https://uuijigmwkpmakltymkqe.supabase.co/functions/v1/notify-pending-invitations',
+--           headers:='{"Content-Type": "application/json", "Authorization": "Bearer <KEY>"}'::jsonb,
+--           body:='{}'::jsonb
+--       ) as request_id;
+--     $cmd$
+--   );
+--
+--   Why removed: only sent an internal daily email to
+--   fiftytwoormore@lindaninc.com from Resend's test domain, and the function
+--   fails on a profiles relationship (foreign key) that does not exist.
+--
+-- 2) hourly-notification-check (was jobid 3, every hour on the hour)
+--
+--   SELECT cron.schedule(
+--     'hourly-notification-check',
+--     '0 * * * *',
+--     $cmd$
+--     SELECT net.http_post(
+--       url:='https://uuijigmwkpmakltymkqe.supabase.co/functions/v1/schedule-notifications',
+--       headers:='{"Content-Type": "application/json", "Authorization": "Bearer <KEY>"}'::jsonb,
+--       body:='{}'::jsonb
+--     ) as request_id;
+--     $cmd$
+--   );
+--
+--   Why removed: calls schedule-notifications, the old web notification
+--   system, which reads the notification_preferences table that no longer
+--   exists.
+
+-- Guarded by name so the migration also applies cleanly on a database where
+-- the jobs are already gone.
+SELECT cron.unschedule(jobname)
+FROM cron.job
+WHERE jobname IN ('notify-pending-invitations', 'hourly-notification-check');

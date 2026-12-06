@@ -858,9 +858,13 @@ export type Database = {
           is_superuser: boolean
           name: string
           own_activities: number
+          own_planned_moments: number
+          own_prompt_answers: number
           partner_activities: number
           partner_email: string
           partner_name: string
+          partner_planned_moments: number
+          partner_prompt_answers: number
           partner_user_id: string
           push_tokens: number
           user_id: string

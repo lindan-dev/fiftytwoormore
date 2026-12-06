@@ -2,6 +2,9 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { Resend } from "npm:resend@2.0.0";
 import { EMOJI_LABEL_MAP, EMOJI_CATEGORY_MAP, getEmojiLabel, getEmojiCategory } from "../_shared/emojiLabels.ts";
+import { requireSuperuserOrServiceRole } from "../_shared/pushHelpers.ts";
+import { DEMO_EMAILS } from "../_shared/notificationDelivery.ts";
+import { isDryRun, pendingRecipients } from "../_shared/yearlyReviewLedger.ts";
 
 const resend = new Resend(Deno.env.get("RESEND_API_KEY"));
 
@@ -751,19 +754,58 @@ const handler = async (req: Request): Promise<Response> => {
     return new Response(null, { headers: corsHeaders });
   }
 
+  // Only the scheduled job (x-cron-secret = CRON_SECRET), the service role or a
+  // signed-in superuser may run this. Everyone else gets 401/403 before any work.
+  const auth = await requireSuperuserOrServiceRole(req);
+  if ("errorResponse" in auth) return auth.errorResponse;
+
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
     const body = await req.json().catch(() => ({}));
+    // dry_run counts who WOULD be mailed for the year. It never sends and never
+    // writes to yearly_review_sent, and it ignores the 9 AM gate.
+    const dryRun = isDryRun(req.url, body);
     const reviewYear = body.year || new Date().getFullYear() - 1;
     const testMode = body.testMode || false;
     const testEmail = body.testEmail;
     const sendToAll = body.sendToAll || false;
     const cronMode = body.cronMode || false; // When called from cron, check timezone
 
-    console.log(`Starting yearly review for ${reviewYear}, testMode: ${testMode}, sendToAll: ${sendToAll}, cronMode: ${cronMode}`);
+    console.log(`Starting yearly review for ${reviewYear}, testMode: ${testMode}, sendToAll: ${sendToAll}, cronMode: ${cronMode}, dry_run: ${dryRun}, caller: ${auth.caller}`);
+
+    // Fail closed: without the sent-ledger we cannot tell who already got the
+    // email, so nothing is sent.
+    const { error: ledgerError } = await supabase
+      .from('yearly_review_sent')
+      .select('user_id', { count: 'exact', head: true })
+      .eq('year', reviewYear);
+    if (ledgerError) {
+      console.error('yearly_review_sent is not readable, nothing sent:', ledgerError);
+      throw new Error('yearly_review_sent is not readable, nothing sent');
+    }
+
+    let testUserIds = new Set<string>();
+    if (dryRun) {
+      const { data: testRoles, error: testRolesError } = await supabase
+        .from('user_roles')
+        .select('user_id')
+        .eq('role', 'test_user');
+      if (testRolesError) throw testRolesError;
+      testUserIds = new Set((testRoles || []).map((r: { user_id: string }) => r.user_id));
+    }
+    const dry = {
+      couples: 0,
+      users: 0,
+      testUsers: 0,
+      demoUsers: 0,
+      alreadySentUsers: 0,
+      couplesWithoutActivity: 0,
+      details: [] as { couple: string; users: number; test_or_demo: number }[],
+    };
+    let ledgerWriteFailed = false;
 
     // Get all couples with their profiles
     const { data: couples, error: couplesError } = await supabase
@@ -796,12 +838,14 @@ const handler = async (req: Request): Promise<Response> => {
 
         // Get emails from auth
         const userIds = [couple.user1_id, couple.user2_id];
-        const emails: string[] = [];
+        let emails: string[] = [];
+        const members: { userId: string; email: string | null }[] = [];
         
         for (const userId of userIds) {
           const { data: { user }, error: userError } = await supabase.auth.admin.getUserById(userId);
           if (!userError && user?.email) {
             emails.push(user.email);
+            members.push({ userId, email: user.email });
           }
         }
 
@@ -815,7 +859,7 @@ const handler = async (req: Request): Promise<Response> => {
           continue;
         }
 
-        if (!testMode && !sendToAll) {
+        if (!dryRun && !testMode && !sendToAll) {
           console.log('Dry run - would send to:', emails);
           results.push({ emails, success: true, error: 'dry run' });
           continue;
@@ -824,7 +868,7 @@ const handler = async (req: Request): Promise<Response> => {
         const timezone = profiles[0].timezone || 'Europe/Stockholm';
 
         // In cron mode, only send if it's 9AM local time for this user
-        if (cronMode && !shouldSendNow(timezone, 9)) {
+        if (cronMode && !dryRun && !shouldSendNow(timezone, 9)) {
           continue;
         }
 
@@ -845,6 +889,37 @@ const handler = async (req: Request): Promise<Response> => {
         
         if (yearActivities.length === 0) {
           console.log(`Skipping couple ${couple.id}: no activities in ${reviewYear}`);
+          if (dryRun) dry.couplesWithoutActivity++;
+          continue;
+        }
+
+        // Skip everyone who already has a row for this year. A failed lookup
+        // counts as "unknown", so the couple is not mailed.
+        const { data: sentRows, error: sentError } = await supabase
+          .from('yearly_review_sent')
+          .select('user_id')
+          .eq('year', reviewYear)
+          .in('user_id', userIds);
+        if (sentError) {
+          console.error(`Skipping couple ${couple.id}: could not read yearly_review_sent`, sentError);
+          results.push({ emails: [], success: false, error: 'sent-ledger lookup failed' });
+          continue;
+        }
+        const recipients = pendingRecipients(members, (sentRows || []).map((r: { user_id: string }) => r.user_id));
+        if (dryRun) dry.alreadySentUsers += members.length - recipients.length;
+        if (recipients.length === 0) {
+          console.log(`Skipping couple ${couple.id}: already sent for ${reviewYear}`);
+          continue;
+        }
+        emails = recipients.map((r) => r.email);
+
+        if (dryRun) {
+          const flagged = recipients.filter((r) => testUserIds.has(r.userId) || DEMO_EMAILS.includes(r.email.toLowerCase()));
+          dry.couples++;
+          dry.users += recipients.length;
+          dry.testUsers += recipients.filter((r) => testUserIds.has(r.userId)).length;
+          dry.demoUsers += recipients.filter((r) => DEMO_EMAILS.includes(r.email.toLowerCase())).length;
+          dry.details.push({ couple: String(couple.id).slice(0, 8), users: recipients.length, test_or_demo: flagged.length });
           continue;
         }
 
@@ -923,6 +998,25 @@ const handler = async (req: Request): Promise<Response> => {
             text: plainText,
           });
 
+          // Resend reports a rejected email in `error` instead of throwing.
+          if (emailResponse.error) {
+            throw new Error(emailResponse.error.message || 'Resend rejected the email');
+          }
+
+          // Record the send right away, before anything else, so a rerun skips these people.
+          let ledgerSaved = false;
+          for (let attempt = 1; attempt <= 3 && !ledgerSaved; attempt++) {
+            const { error: writeError } = await supabase
+              .from('yearly_review_sent')
+              .upsert(recipients.map((r) => ({ user_id: r.userId, year: reviewYear })), { onConflict: 'user_id,year', ignoreDuplicates: true });
+            if (!writeError) {
+              ledgerSaved = true;
+            } else {
+              console.error(`yearly_review_sent write failed for couple ${couple.id} (attempt ${attempt}):`, writeError);
+              await new Promise(resolve => setTimeout(resolve, 500 * attempt));
+            }
+          }
+
           console.log(`Sent yearly review to couple (${emails.join(', ')}):`, emailResponse);
 
           // Log to email_digest_log (log for first partner)
@@ -937,6 +1031,14 @@ const handler = async (req: Request): Promise<Response> => {
           });
 
           results.push({ emails, success: true });
+
+          if (!ledgerSaved) {
+            // The email went out but could not be recorded. Stop here rather than
+            // keep sending emails a rerun could not recognise as already sent.
+            console.error(`STOPPING: yearly review sent to couple ${couple.id} but not recorded in yearly_review_sent. Do not rerun before fixing.`);
+            ledgerWriteFailed = true;
+            break;
+          }
         } catch (sendError: any) {
           console.error(`Failed to send to couple (${emails.join(', ')}):`, sendError);
           results.push({ emails, success: false, error: sendError.message });
@@ -949,9 +1051,31 @@ const handler = async (req: Request): Promise<Response> => {
       }
     }
 
+    if (dryRun) {
+      const summary = {
+        dry_run: true,
+        year: reviewYear,
+        would_send_emails: dry.couples,
+        would_reach_users: dry.users,
+        test_users_included: dry.testUsers,
+        demo_users_included: dry.demoUsers,
+        uncoupled_users_included: 0, // only couples are ever mailed
+        users_skipped_already_sent: dry.alreadySentUsers,
+        couples_skipped_no_activity: dry.couplesWithoutActivity,
+        couples: dry.details,
+        failed_lookups: results.filter(r => !r.success).length,
+      };
+      console.log('Yearly review dry_run:', JSON.stringify(summary));
+      return new Response(JSON.stringify(summary), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...corsHeaders },
+      });
+    }
+
     return new Response(
       JSON.stringify({
-        success: true,
+        success: !ledgerWriteFailed,
+        stoppedEarly: ledgerWriteFailed,
         year: reviewYear,
         results,
         sent: results.filter(r => r.success && r.error !== 'dry run').length,

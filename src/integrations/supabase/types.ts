@@ -768,6 +768,33 @@ export type Database = {
           },
         ]
       }
+      yearly_review_sent: {
+        Row: {
+          sent_at: string
+          user_id: string
+          year: number
+        }
+        ComputedFields: never
+        Insert: {
+          sent_at?: string
+          user_id: string
+          year: number
+        }
+        Update: {
+          sent_at?: string
+          user_id?: string
+          year?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "yearly_review_sent_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["user_id"]
+          },
+        ]
+      }
     }
     Views: {
       funnel_summary: {

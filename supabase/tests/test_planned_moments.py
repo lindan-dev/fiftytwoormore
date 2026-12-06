@@ -1,0 +1,238 @@
+"""Rules for planned moments, run against a throwaway local PostgreSQL.
+
+Nothing here touches the real database: a temporary cluster is started, the two planned
+moments migrations are loaded on top of small stand-ins for the tables and functions they
+depend on, and the cluster is removed afterwards.
+
+Run: python3 -m pytest supabase/tests/test_planned_moments.py
+(MOMENTS_SQL=/path/to.sql swaps the second migration for a draft.)
+"""
+import glob
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from datetime import date, timedelta
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MIGRATIONS = os.path.join(ROOT, "drizzle", "migrations")
+BASE_SQL = os.path.join(MIGRATIONS, "0009_planned_moments.sql")
+
+A = "00000000-0000-0000-0000-00000000000a"
+B = "00000000-0000-0000-0000-00000000000b"
+LONER = "00000000-0000-0000-0000-00000000000c"
+
+# Stand-ins for what the migrations expect to exist already.
+STUBS = f"""
+CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+CREATE SCHEMA auth;
+CREATE TABLE auth.users (id uuid PRIMARY KEY);
+CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS
+  $$ SELECT nullif(current_setting('test.uid', true), '')::uuid $$;
+CREATE TABLE public.profiles (user_id uuid PRIMARY KEY, name text, timezone text);
+CREATE TABLE public.couples (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user1_id uuid, user2_id uuid);
+CREATE TABLE public.feature_flags (key text PRIMARY KEY, mode text NOT NULL, updated_at timestamptz DEFAULT now());
+CREATE FUNCTION public.feature_enabled(flag_key text) RETURNS boolean LANGUAGE sql STABLE AS
+  $$ SELECT COALESCE((SELECT mode = 'on' FROM public.feature_flags WHERE key = flag_key), false) $$;
+CREATE FUNCTION public.my_couple_id() RETURNS uuid LANGUAGE sql STABLE AS
+  $$ SELECT id FROM public.couples WHERE auth.uid() IN (user1_id, user2_id) LIMIT 1 $$;
+INSERT INTO auth.users VALUES ('{A}'), ('{B}'), ('{LONER}');
+INSERT INTO public.profiles VALUES ('{A}', 'Alex', 'Europe/Stockholm'), ('{B}', 'Billie', 'Europe/Stockholm');
+INSERT INTO public.couples (user1_id, user2_id) VALUES ('{A}', '{B}');
+"""
+
+
+def _as_unprivileged(cmd):
+    # PostgreSQL refuses to run as root.
+    if os.geteuid() == 0:
+        return ["setpriv", "--reuid=1000", "--regid=1000", "--clear-groups"] + cmd
+    return cmd
+
+
+class Db:
+    def __init__(self, sock, port):
+        self.base = ["psql", "-h", sock, "-p", str(port), "-U", "postgres", "-d", "postgres",
+                     "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"]
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+
+    def run(self, sql, uid=None):
+        prefix = f"SELECT set_config('test.uid', '{uid or ''}', false);\n"
+        r = subprocess.run(self.base, input=prefix + sql, capture_output=True, text=True, env=self.env)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip())
+        lines = [l for l in r.stdout.splitlines()[1:] if l != ""]
+        return lines[-1] if lines else None
+
+    def file(self, path):
+        r = subprocess.run(self.base + ["-f", path], capture_output=True, text=True, env=self.env)
+        assert r.returncode == 0, r.stderr
+
+
+@pytest.fixture(scope="module")
+def cluster():
+    tmp = tempfile.mkdtemp(prefix="moments-pg-", dir="/tmp")
+    os.chmod(tmp, 0o777)
+    data = os.path.join(tmp, "data")
+    port = 54329
+    subprocess.run(_as_unprivileged(["initdb", "-D", data, "-U", "postgres", "-A", "trust"]),
+                   check=True, capture_output=True)
+    subprocess.run(_as_unprivileged(["pg_ctl", "-D", data, "-w", "-l", os.path.join(tmp, "log"),
+                                     "-o", f"-p {port} -k {tmp} -c listen_addresses=''", "start"]),
+                   check=True, capture_output=True)
+    try:
+        yield Db(tmp, port)
+    finally:
+        subprocess.run(_as_unprivileged(["pg_ctl", "-D", data, "-m", "immediate", "stop"]), capture_output=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+@pytest.fixture(scope="module")
+def schema(cluster):
+    change = os.environ.get("MOMENTS_SQL") or glob.glob(
+        os.path.join(MIGRATIONS, "*_planned_moments_eight_weeks.sql"))[0]
+    cluster.run(STUBS)
+    cluster.file(BASE_SQL)
+    cluster.file(change)
+    return cluster
+
+
+@pytest.fixture
+def db(schema):
+    schema.run("DELETE FROM public.planned_moments; "
+               "UPDATE public.feature_flags SET mode = 'on' WHERE key = 'planned_moments';")
+    return schema
+
+
+@pytest.fixture
+def today(db):
+    return date.fromisoformat(db.run("SELECT (now() AT TIME ZONE 'Europe/Stockholm')::date"))
+
+
+def monday(d):
+    return d - timedelta(days=d.weekday())
+
+
+def plan(db, uid, d):
+    return json.loads(db.run(f"SELECT public.plan_moment('{d.isoformat()}')", uid))
+
+
+def state(db, uid):
+    return json.loads(db.run("SELECT public.moments_state()", uid))
+
+
+def test_a_day_eight_weeks_ahead_is_allowed(db, today):
+    assert plan(db, A, today + timedelta(days=56))["ok"] is True
+
+
+def test_the_day_after_eight_weeks_is_refused(db, today):
+    with pytest.raises(RuntimeError, match="date_not_allowed"):
+        plan(db, A, today + timedelta(days=57))
+
+
+def test_a_day_nine_weeks_ahead_is_refused(db, today):
+    with pytest.raises(RuntimeError, match="date_not_allowed"):
+        plan(db, A, today + timedelta(days=63))
+
+
+def test_a_day_in_the_past_is_refused(db, today):
+    with pytest.raises(RuntimeError, match="date_not_allowed"):
+        plan(db, A, today - timedelta(days=1))
+
+
+def test_today_is_allowed(db, today):
+    assert plan(db, A, today)["ok"] is True
+
+
+def test_the_same_day_cannot_be_planned_twice(db, today):
+    plan(db, A, today + timedelta(days=20))
+    with pytest.raises(RuntimeError, match="already_planned"):
+        plan(db, A, today + timedelta(days=20))
+
+
+def test_three_per_week_applies_to_every_week_in_the_window(db, today):
+    # Weeks three, four and five from now: none of them is "this week" or "next week".
+    for weeks in (3, 4, 5):
+        start = monday(today) + timedelta(weeks=weeks)
+        for offset in (0, 1, 2):
+            plan(db, A, start + timedelta(days=offset))
+        with pytest.raises(RuntimeError, match="limit_reached"):
+            plan(db, A, start + timedelta(days=3))
+
+
+def test_the_limit_is_per_person(db, today):
+    start = monday(today) + timedelta(weeks=4)
+    for offset in (0, 1, 2):
+        plan(db, A, start + timedelta(days=offset))
+    assert plan(db, B, start)["ok"] is True
+
+
+def test_a_plan_can_be_moved_within_the_window_but_not_past_it(db, today):
+    moment = plan(db, A, today + timedelta(days=1))["id"]
+    moved = db.run(f"SELECT public.move_moment('{moment}', '{(today + timedelta(days=56)).isoformat()}')", A)
+    assert json.loads(moved)["changed"] is True
+    with pytest.raises(RuntimeError, match="date_not_allowed"):
+        db.run(f"SELECT public.move_moment('{moment}', '{(today + timedelta(days=57)).isoformat()}')", A)
+
+
+def test_state_keeps_the_old_fields_and_reports_the_new_last_day(db, today):
+    s = state(db, A)
+    for field in ("today", "week_start", "last_day", "next_week_open", "max_per_week",
+                  "remaining_this_week", "remaining_next_week", "mine", "partner", "partner_name"):
+        assert field in s, field
+    assert s["enabled"] is True and s["has_couple"] is True
+    assert s["today"] == today.isoformat()
+    assert s["week_start"] == monday(today).isoformat()
+    assert s["last_day"] == (today + timedelta(days=56)).isoformat()
+    assert s["next_week_open"] is True
+    assert s["max_per_week"] == 3
+    assert s["partner_name"] == "Billie"
+
+
+def test_state_lists_far_plans_for_both_partners(db, today):
+    far = today + timedelta(days=56)
+    plan(db, A, far)
+    assert [m["date"] for m in state(db, A)["mine"]] == [far.isoformat()]
+    assert [m["date"] for m in state(db, B)["partner"]] == [far.isoformat()]
+    assert state(db, B)["mine"] == []
+
+
+def test_remaining_by_week_has_one_entry_per_monday_in_the_window(db, today):
+    start = monday(today)
+    plan(db, A, start + timedelta(weeks=4))
+    plan(db, A, start + timedelta(weeks=4, days=1))
+    plan(db, A, start + timedelta(weeks=4, days=2))
+    plan(db, A, start + timedelta(weeks=5))
+    s = state(db, A)
+
+    expected = []
+    d = start
+    while d <= today + timedelta(days=56):
+        expected.append(d.isoformat())
+        d += timedelta(weeks=1)
+    by_week = s["remaining_by_week"]
+    assert sorted(by_week) == expected
+    assert len(expected) == 9
+
+    assert by_week[(start + timedelta(weeks=4)).isoformat()] == 0
+    assert by_week[(start + timedelta(weeks=5)).isoformat()] == 2
+    assert by_week[(start + timedelta(weeks=6)).isoformat()] == 3
+    # The two old fields say the same as the first two weeks.
+    assert by_week[expected[0]] == s["remaining_this_week"]
+    assert by_week[expected[1]] == s["remaining_next_week"]
+    # My partner's weeks are their own.
+    assert set(state(db, B)["remaining_by_week"].values()) == {3}
+
+
+def test_flag_off_blocks_planning_and_hides_the_state(db, today):
+    db.run("UPDATE public.feature_flags SET mode = 'off' WHERE key = 'planned_moments'")
+    with pytest.raises(RuntimeError, match="feature_disabled"):
+        plan(db, A, today + timedelta(days=3))
+    assert state(db, A) == {"enabled": False}
+
+
+def test_someone_without_a_partner_cannot_plan(db, today):
+    with pytest.raises(RuntimeError, match="no_couple"):
+        plan(db, LONER, today + timedelta(days=3))

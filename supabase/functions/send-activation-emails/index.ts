@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { Resend } from "https://esm.sh/resend@4.0.0";
+import { isDueForReengagement } from "./reengagement.ts";
 
 const resend = new Resend(Deno.env.get("RESEND_API_KEY"));
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -233,7 +234,6 @@ const UNCOUPLED_EMAIL_2_DAYS = 6;
 const UNCOUPLED_EMAIL_3_DAYS = 14;
 const COUPLED_EMAIL_1_DAYS = 2;
 const COUPLED_EMAIL_2_DAYS = 6;
-const REENGAGEMENT_DAYS = 21;
 
 function selectSubject(emailContent: EmailContent, weekNumber: number): string {
   const subjectIndex = weekNumber % emailContent.subjects.length;
@@ -500,9 +500,8 @@ const handler = async (req: Request): Promise<Response> => {
       } else {
         // TYPE 3: Has activities but inactive for 3+ weeks
         const lastActivityDate = await getLastActivityDate(supabase, userIds);
-        const daysSinceLastActivity = getDaysSince(lastActivityDate);
-        
-        if (daysSinceLastActivity >= REENGAGEMENT_DAYS) {
+        // Inactivity counts from the later of the last moment and when the couple connected
+        if (isDueForReengagement(lastActivityDate, coupleInfo.coupledAt)) {
           if (!(await hasReceivedEmail(supabase, profile.user_id, 'reengagement-1'))) {
             emailToSend = reengagementEmail;
           }

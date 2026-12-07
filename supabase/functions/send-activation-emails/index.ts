@@ -2,6 +2,8 @@ import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 import { Resend } from "https://esm.sh/resend@4.0.0";
 import { isDueForReengagement } from "./reengagement.ts";
+import { requireSuperuserOrServiceRole } from "../_shared/pushHelpers.ts";
+import { isDryRun } from "../_shared/yearlyReviewLedger.ts";
 
 const resend = new Resend(Deno.env.get("RESEND_API_KEY"));
 const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -343,9 +345,26 @@ const handler = async (req: Request): Promise<Response> => {
   }
 
   try {
+    // dry_run lists who WOULD be mailed right now. It never calls Resend and
+    // never writes to the email log. Because the list holds email addresses it
+    // is only returned to the cron secret, the service role or a superuser.
+    let body: Record<string, unknown> = {};
+    try {
+      const parsed = await req.json();
+      if (parsed && typeof parsed === 'object') body = parsed;
+    } catch (_) {
+      // No or invalid body: normal scheduled call
+    }
+    const dryRun = isDryRun(req.url, body);
+    if (dryRun) {
+      const auth = await requireSuperuserOrServiceRole(req);
+      if ('errorResponse' in auth) return auth.errorResponse;
+    }
+    const wouldSend: { coupleId: string | null; userId?: string; type: string; subject: string; recipients: string[] }[] = [];
+
     const supabase = createClient(supabaseUrl, supabaseKey);
     
-    console.log('Starting activation email job...');
+    console.log(`Starting activation email job... dry_run: ${dryRun}`);
     
     const results: any[] = [];
     let emailsSent = 0;
@@ -432,6 +451,10 @@ const handler = async (req: Request): Promise<Response> => {
           
           if (email) {
             const subject = selectSubject(emailToSend, weekNumber);
+            if (dryRun) {
+              wouldSend.push({ coupleId: null, userId: profile.user_id, type: emailToSend.type, subject, recipients: [email] });
+              continue;
+            }
             const messageId = crypto.randomUUID();
             const html = getHtml(emailToSend.body, messageId, profile.user_id, emailToSend.type);
             
@@ -520,6 +543,10 @@ const handler = async (req: Request): Promise<Response> => {
         
         if (emails.length > 0) {
           const subject = selectSubject(emailToSend, weekNumber);
+          if (dryRun) {
+            wouldSend.push({ coupleId: coupleInfo.coupleId, type: emailToSend.type, subject, recipients: emails });
+            continue;
+          }
           const messageId = crypto.randomUUID();
           const html = getHtml(emailToSend.body, messageId, profile.user_id, emailToSend.type);
           
@@ -561,6 +588,20 @@ const handler = async (req: Request): Promise<Response> => {
       }
     }
     
+    if (dryRun) {
+      console.log(`Activation dry_run: ${wouldSend.length} would be sent:`, JSON.stringify(wouldSend.map(w => ({ coupleId: w.coupleId, userId: w.userId, type: w.type, recipients: w.recipients.length }))));
+      return new Response(JSON.stringify({
+        success: true,
+        dry_run: true,
+        emailsSent: 0,
+        wouldSendCount: wouldSend.length,
+        wouldSend
+      }), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ...corsHeaders }
+      });
+    }
+
     console.log(`Activation email job complete. Sent ${emailsSent} emails.`);
     
     return new Response(JSON.stringify({

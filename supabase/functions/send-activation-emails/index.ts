@@ -345,9 +345,13 @@ const handler = async (req: Request): Promise<Response> => {
   }
 
   try {
+    // Only the scheduled job (x-cron-secret = CRON_SECRET), the service role or a
+    // superuser may run this, with or without dry_run.
+    const auth = await requireSuperuserOrServiceRole(req);
+    if ('errorResponse' in auth) return auth.errorResponse;
+
     // dry_run lists who WOULD be mailed right now. It never calls Resend and
-    // never writes to the email log. Because the list holds email addresses it
-    // is only returned to the cron secret, the service role or a superuser.
+    // never writes to the email log.
     let body: Record<string, unknown> = {};
     try {
       const parsed = await req.json();
@@ -356,10 +360,6 @@ const handler = async (req: Request): Promise<Response> => {
       // No or invalid body: normal scheduled call
     }
     const dryRun = isDryRun(req.url, body);
-    if (dryRun) {
-      const auth = await requireSuperuserOrServiceRole(req);
-      if ('errorResponse' in auth) return auth.errorResponse;
-    }
     const wouldSend: { coupleId: string | null; userId?: string; type: string; subject: string; recipients: string[] }[] = [];
 
     const supabase = createClient(supabaseUrl, supabaseKey);

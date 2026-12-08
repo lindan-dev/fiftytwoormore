@@ -6,3 +6,8 @@
 - [x] Preserve legacy couple deduplication and add per-person outcomes.
 - [x] Deploy and verify forced dry runs with no sends or log writes.
 - [x] Deliver findings and dry-run instructions.
+
+# Planned-moment notes
+
+- [x] Add optional notes and expose them to both partners without changing other rules.
+- [x] Run SQL regression tests, verify the live schema, and clean up test rows.

@@ -366,6 +366,7 @@ export type Database = {
           couple_id: string
           created_at: string
           id: string
+          note: string | null
           owner_notified_at: string | null
           partner_notified_at: string | null
           planned_date: string
@@ -378,6 +379,7 @@ export type Database = {
           couple_id: string
           created_at?: string
           id?: string
+          note?: string | null
           owner_notified_at?: string | null
           partner_notified_at?: string | null
           planned_date: string
@@ -389,6 +391,7 @@ export type Database = {
           couple_id?: string
           created_at?: string
           id?: string
+          note?: string | null
           owner_notified_at?: string | null
           partner_notified_at?: string | null
           planned_date?: string
@@ -1009,7 +1012,7 @@ export type Database = {
       moments_state: { Args: Record<PropertyKey, never>; Returns: Json }
       move_moment: { Args: { p_date: string; p_id: string }; Returns: Json }
       my_couple_id: { Args: Record<PropertyKey, never>; Returns: string }
-      plan_moment: { Args: { p_date: string }; Returns: Json }
+      plan_moment: { Args: { p_date: string; p_note?: string }; Returns: Json }
       question_state: { Args: Record<PropertyKey, never>; Returns: Json }
       recent_signup_exists: { Args: { _email: string }; Returns: boolean }
       remove_moment: { Args: { p_id: string }; Returns: Json }

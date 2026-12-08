@@ -1,6 +1,6 @@
 """Rules for planned moments, run against a throwaway local PostgreSQL.
 
-Nothing here touches the real database: a temporary cluster is started, the two planned
+Nothing here touches the real database: a temporary cluster is started, the planned
 moments migrations are loaded on top of small stand-ins for the tables and functions they
 depend on, and the cluster is removed afterwards.
 
@@ -96,6 +96,8 @@ def schema(cluster):
     cluster.run(STUBS)
     cluster.file(BASE_SQL)
     cluster.file(change)
+    for notes in sorted(glob.glob(os.path.join(MIGRATIONS, '*_planned_moment_notes.sql'))):
+        cluster.file(notes)
     return cluster
 
 
@@ -236,3 +238,66 @@ def test_flag_off_blocks_planning_and_hides_the_state(db, today):
 def test_someone_without_a_partner_cannot_plan(db, today):
     with pytest.raises(RuntimeError, match="no_couple"):
         plan(db, LONER, today + timedelta(days=3))
+
+
+def plan_note(db, uid, d, note_sql):
+    return json.loads(db.run(
+        f"SELECT public.plan_moment('{d.isoformat()}', {note_sql})", uid))
+
+
+def test_note_is_trimmed_and_stored(db, today):
+    result = plan_note(db, A, today, "E' \\tDinner together\\n '")
+    assert set(result) == {"ok", "id"}
+    assert result["ok"] is True
+    assert db.run(f"SELECT note FROM public.planned_moments WHERE id = '{result['id']}'") == "Dinner together"
+    assert state(db, A)["mine"][0]["note"] == "Dinner together"
+
+
+def test_omitted_note_is_null(db, today):
+    plan(db, A, today)
+    assert state(db, A)["mine"][0]["note"] is None
+
+
+@pytest.mark.parametrize("note_sql", ["NULL", "''", "E' \\t\\n\\r '"])
+def test_empty_or_whitespace_note_is_null(db, today, note_sql):
+    plan_note(db, A, today, note_sql)
+    assert state(db, A)["mine"][0]["note"] is None
+
+
+def test_141_character_note_is_rejected_without_a_row(db, today):
+    with pytest.raises(RuntimeError, match="note_too_long"):
+        plan_note(db, A, today, "repeat('a', 141)")
+    assert db.run("SELECT count(*) FROM public.planned_moments") == "0"
+
+
+def test_140_unicode_characters_are_allowed(db, today):
+    plan_note(db, A, today, "repeat('é', 140)")
+    assert state(db, A)["mine"][0]["note"] == "é" * 140
+
+
+def test_partner_sees_note(db, today):
+    moment = plan_note(db, A, today, "'Dinner together'")
+    partner_item = state(db, B)["partner"][0]
+    assert partner_item["id"] == moment["id"]
+    assert partner_item["note"] == "Dinner together"
+    assert set(partner_item) == {"id", "date", "confirmed", "completed", "note"}
+
+
+def test_remove_deletes_note_with_row(db, today):
+    moment = plan_note(db, A, today, "'Dinner together'")
+    result = json.loads(db.run(f"SELECT public.remove_moment('{moment['id']}')", A))
+    assert result["ok"] is True
+    assert db.run(f"SELECT count(*) FROM public.planned_moments WHERE id = '{moment['id']}'") == "0"
+    assert state(db, A)["mine"] == []
+    assert state(db, B)["partner"] == []
+
+
+def test_table_constraint_rejects_141_character_note(db, today):
+    moment = plan(db, A, today)
+    with pytest.raises(RuntimeError, match="planned_moments_note_length"):
+        db.run(f"UPDATE public.planned_moments SET note = repeat('a', 141) WHERE id = '{moment['id']}'")
+
+
+def test_only_defaulted_two_argument_plan_function_exists(db):
+    assert db.run("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'plan_moment'") == "1"
+    assert db.run("SELECT pronargdefaults FROM pg_proc WHERE oid = 'public.plan_moment(date,text)'::regprocedure") == "1"

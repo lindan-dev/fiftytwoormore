@@ -6,3 +6,4 @@
 - Year in Review sends go through the `yearly_review_sent` ledger (skip people with a row, write the row right after the send, fail closed if it is unreadable) so reruns never mail twice.
 - Keep email eligibility rules (e.g. re-engagement inactivity) in pure modules beside the function with injected `now`, because scheduled send functions cannot be imported in tests without side effects.
 - Keep planned-moment notes only on their plan rows and in the couple state response; excluding them from notification and telemetry paths preserves their privacy and existing row lifecycle.
+- Count planned-moment weekly usage only through `moment_open_count()`, in both validation and `moments_state()`, so the calendar allowance cannot drift from what saving accepts.

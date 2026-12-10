@@ -1009,6 +1009,15 @@ export type Database = {
       i_have_answered: { Args: { p_round_id: string }; Returns: boolean }
       is_beta_user_or_partner: { Args: { _user_id: string }; Returns: boolean }
       moment_last_day: { Args: { p_today: string }; Returns: string }
+      moment_open_count: {
+        Args: {
+          p_ignore_id: string
+          p_today: string
+          p_user_id: string
+          p_week_start: string
+        }
+        Returns: number
+      }
       moments_state: { Args: Record<PropertyKey, never>; Returns: Json }
       move_moment: { Args: { p_date: string; p_id: string }; Returns: Json }
       my_couple_id: { Args: Record<PropertyKey, never>; Returns: string }

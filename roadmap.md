@@ -11,3 +11,7 @@
 
 - [x] Add optional notes and expose them to both partners without changing other rules.
 - [x] Run SQL regression tests, verify the live schema, and clean up test rows.
+# Planned-moment weekly limit
+
+- [x] Count only open plans in the weekly limit and the calendar allowance.
+- [x] Run SQL tests in a temporary database; no live rows touched.

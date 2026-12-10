@@ -98,6 +98,10 @@ def schema(cluster):
     cluster.file(change)
     for notes in sorted(glob.glob(os.path.join(MIGRATIONS, '*_planned_moment_notes.sql'))):
         cluster.file(notes)
+    open_limit = os.environ.get("OPEN_LIMIT_SQL")
+    for f in ([open_limit] if open_limit else
+              sorted(glob.glob(os.path.join(MIGRATIONS, '*_planned_moments_open_limit.sql')))):
+        cluster.file(f)
     return cluster
 
 
@@ -301,3 +305,82 @@ def test_table_constraint_rejects_141_character_note(db, today):
 def test_only_defaulted_two_argument_plan_function_exists(db):
     assert db.run("SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'plan_moment'") == "1"
     assert db.run("SELECT pronargdefaults FROM pg_proc WHERE oid = 'public.plan_moment(date,text)'::regprocedure") == "1"
+
+
+# --- The weekly limit counts only open plans (not completed, not on a past day) ---
+
+def insert_row(db, uid, d, completed=False):
+    done = "now()" if completed else "NULL"
+    db.run(f"INSERT INTO public.planned_moments (couple_id, user_id, planned_date, completed_at) "
+           f"SELECT id, '{uid}', '{d.isoformat()}', {done} FROM public.couples")
+
+
+def move(db, uid, moment, d):
+    return json.loads(db.run(f"SELECT public.move_moment('{moment}', '{d.isoformat()}')", uid))
+
+
+def open_in_week(items, start, today):
+    days = {(start + timedelta(days=i)).isoformat() for i in range(7)}
+    return [m for m in items if m["date"] in days and not m["completed"] and m["date"] >= today.isoformat()]
+
+
+def test_past_and_completed_plans_this_week_do_not_use_slots(db, today):
+    # One completed plan and two uncompleted plans on days that have passed, like
+    # Monday (done), Tuesday and Wednesday (missed) seen from Thursday.
+    start = monday(today)
+    past = [start + timedelta(days=i) for i in range((today - start).days)][:3]
+    if len(past) < 3:
+        pytest.skip("needs three earlier days in this week")
+    insert_row(db, A, past[0], completed=True)
+    insert_row(db, A, past[1])
+    insert_row(db, A, past[2])
+    s = state(db, A)
+    assert s["remaining_this_week"] == 3
+    assert s["remaining_by_week"][start.isoformat()] == 3
+    assert open_in_week(s["mine"], start, today) == []
+    assert plan(db, A, today)["ok"] is True
+    assert state(db, A)["remaining_this_week"] == 2
+
+
+def test_completed_plans_do_not_count_in_any_week(db, today):
+    start = monday(today) + timedelta(weeks=3)
+    for offset in (0, 1, 2):
+        insert_row(db, A, start + timedelta(days=offset), completed=True)
+    assert state(db, A)["remaining_by_week"][start.isoformat()] == 3
+    for offset in (3, 4, 5):
+        plan(db, A, start + timedelta(days=offset))
+    assert state(db, A)["remaining_by_week"][start.isoformat()] == 0
+    with pytest.raises(RuntimeError, match="limit_reached"):
+        plan(db, A, start + timedelta(days=6))
+
+
+def test_a_completed_plan_today_frees_its_slot(db, today):
+    moment = plan(db, A, today)["id"]
+    before = state(db, A)["remaining_this_week"]
+    db.run(f"SELECT public.complete_moment('{moment}')", A)
+    assert state(db, A)["remaining_this_week"] == before + 1
+
+
+def test_moving_within_a_full_week_works_but_moving_into_it_is_refused(db, today):
+    start = monday(today) + timedelta(weeks=2)
+    ids = [plan(db, A, start + timedelta(days=offset))["id"] for offset in (0, 1, 2)]
+    assert move(db, A, ids[0], start + timedelta(days=5))["changed"] is True
+    assert state(db, A)["remaining_by_week"][start.isoformat()] == 0
+    outsider = plan(db, A, start + timedelta(days=7))["id"]
+    with pytest.raises(RuntimeError, match="limit_reached"):
+        move(db, A, outsider, start + timedelta(days=6))
+
+
+def test_remaining_matches_the_open_plans_the_calendar_lists(db, today):
+    this_week, next_week = monday(today), monday(today) + timedelta(weeks=1)
+    for d in [this_week + timedelta(days=i) for i in range((today - this_week).days)]:
+        insert_row(db, A, d, completed=(d == this_week))
+    plan(db, A, today)
+    plan(db, A, next_week)
+    plan(db, A, next_week + timedelta(days=2))
+    s = state(db, A)
+    assert s["remaining_this_week"] == 3 - len(open_in_week(s["mine"], this_week, today)) == 2
+    assert s["remaining_next_week"] == 3 - len(open_in_week(s["mine"], next_week, today)) == 1
+    assert s["remaining_by_week"][this_week.isoformat()] == s["remaining_this_week"]
+    assert s["remaining_by_week"][next_week.isoformat()] == s["remaining_next_week"]
+    assert s["max_per_week"] == 3

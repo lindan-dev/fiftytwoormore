@@ -15,3 +15,8 @@
 
 - [x] Count only open plans in the weekly limit and the calendar allowance.
 - [x] Run SQL tests in a temporary database; no live rows touched.
+
+# Planned-moment deletion
+
+- [x] Delete plans when done or past (hourly cleanup), with a one-time cleanup of old rows.
+- [x] Run SQL tests in a temporary database; no live test rows.

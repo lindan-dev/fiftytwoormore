@@ -102,6 +102,10 @@ def schema(cluster):
     for f in ([open_limit] if open_limit else
               sorted(glob.glob(os.path.join(MIGRATIONS, '*_planned_moments_open_limit.sql')))):
         cluster.file(f)
+    delete_done = os.environ.get("DELETE_DONE_SQL")
+    for f in ([delete_done] if delete_done else
+              sorted(glob.glob(os.path.join(MIGRATIONS, '*_planned_moments_delete_done.sql')))):
+        cluster.file(f)
     return cluster
 
 
@@ -384,3 +388,89 @@ def test_remaining_matches_the_open_plans_the_calendar_lists(db, today):
     assert s["remaining_by_week"][this_week.isoformat()] == s["remaining_this_week"]
     assert s["remaining_by_week"][next_week.isoformat()] == s["remaining_next_week"]
     assert s["max_per_week"] == 3
+
+
+# --- A plan is deleted when it is done or its day has passed ---
+
+def rows(db):
+    return int(db.run("SELECT count(*) FROM public.planned_moments"))
+
+
+def test_completing_a_plan_deletes_the_row_and_its_note(db, today):
+    moment = plan_note(db, A, today, "'Dinner together'")["id"]
+    other = plan(db, A, today + timedelta(days=1))["id"]
+    result = json.loads(db.run(f"SELECT public.complete_moment('{moment}')", A))
+    assert result == {"ok": True}
+    assert db.run(f"SELECT count(*) FROM public.planned_moments WHERE id = '{moment}'") == "0"
+    assert [m["id"] for m in state(db, A)["mine"]] == [other]
+    assert [m["id"] for m in state(db, B)["partner"]] == [other]
+
+
+def test_completing_keeps_its_permission_and_error_checks(db, today):
+    moment = plan(db, A, today)["id"]
+    # Not my partner's plan, not a plan that does not exist, not with the feature off.
+    with pytest.raises(RuntimeError, match="moment_not_found"):
+        db.run(f"SELECT public.complete_moment('{moment}')", B)
+    with pytest.raises(RuntimeError, match="moment_not_found"):
+        db.run("SELECT public.complete_moment('00000000-0000-0000-0000-0000000000ff')", A)
+    db.run("UPDATE public.feature_flags SET mode = 'off' WHERE key = 'planned_moments'")
+    with pytest.raises(RuntimeError, match="feature_disabled"):
+        db.run(f"SELECT public.complete_moment('{moment}')", A)
+    assert rows(db) == 1
+
+
+def test_the_day_can_be_planned_again_after_completing(db, today):
+    moment = plan(db, A, today)["id"]
+    db.run(f"SELECT public.complete_moment('{moment}')", A)
+    assert plan(db, A, today)["ok"] is True
+
+
+def test_the_hourly_cleanup_removes_past_plans_only(db, today):
+    insert_row(db, A, today - timedelta(days=1))
+    insert_row(db, B, today - timedelta(days=5))
+    plan_note(db, A, today, "'Tonight'")
+    plan(db, B, today + timedelta(days=3))
+    assert db.run("SELECT public.delete_past_moments()") == "2"
+    assert db.run("SELECT min(planned_date) FROM public.planned_moments") == today.isoformat()
+    assert rows(db) == 2
+    assert db.run("SELECT public.delete_past_moments()") == "0"
+
+
+def test_the_cleanup_uses_each_couples_own_today(db, today):
+    # In Kiritimati (UTC+14) "today" is at least as late as in Stockholm; in Niue (UTC-11) as early.
+    for zone in ("Pacific/Kiritimati", "Pacific/Niue"):
+        db.run("DELETE FROM public.planned_moments")
+        db.run(f"UPDATE public.profiles SET timezone = '{zone}' WHERE user_id = '{A}'")
+        try:
+            local = date.fromisoformat(db.run(f"SELECT (now() AT TIME ZONE '{zone}')::date"))
+            insert_row(db, A, local - timedelta(days=1))
+            insert_row(db, A, local)
+            assert db.run("SELECT public.delete_past_moments()") == "1"
+            assert db.run("SELECT planned_date FROM public.planned_moments") == local.isoformat()
+        finally:
+            db.run(f"UPDATE public.profiles SET timezone = 'Europe/Stockholm' WHERE user_id = '{A}'")
+
+
+def test_a_past_row_not_yet_cleaned_up_does_not_use_a_slot(db, today):
+    start = monday(today)
+    past = [start + timedelta(days=i) for i in range((today - start).days)]
+    if not past:
+        pytest.skip("needs an earlier day in this week")
+    for d in past[:3]:
+        insert_row(db, A, d)
+    assert state(db, A)["remaining_this_week"] == 3
+    assert plan(db, A, today)["ok"] is True
+    assert rows(db) == len(past[:3]) + 1  # the past rows are still there, just not counted
+
+
+def test_three_open_future_plans_still_reach_the_limit(db, today):
+    start = monday(today) + timedelta(weeks=1)
+    for offset in (0, 1, 2):
+        plan(db, A, start + timedelta(days=offset))
+    with pytest.raises(RuntimeError, match="limit_reached"):
+        plan(db, A, start + timedelta(days=3))
+
+
+def test_only_authorised_callers_can_run_the_cleanup(db):
+    for role in ("anon", "authenticated"):
+        assert db.run(f"SELECT has_function_privilege('{role}', 'public.delete_past_moments()', 'EXECUTE')") == "f"

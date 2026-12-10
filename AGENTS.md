@@ -7,3 +7,4 @@
 - Keep email eligibility rules (e.g. re-engagement inactivity) in pure modules beside the function with injected `now`, because scheduled send functions cannot be imported in tests without side effects.
 - Keep planned-moment notes only on their plan rows and in the couple state response; excluding them from notification and telemetry paths preserves their privacy and existing row lifecycle.
 - Count planned-moment weekly usage only through `moment_open_count()`, in both validation and `moments_state()`, so the calendar allowance cannot drift from what saving accepts.
+- Remove past planned moments only through `delete_past_moments()` (hourly cron) and done ones in `complete_moment()`; one deletion path per cause keeps the note's lifecycle auditable.

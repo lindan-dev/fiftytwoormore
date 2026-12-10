@@ -993,6 +993,7 @@ export type Database = {
       confirm_moment: { Args: { p_id: string }; Returns: Json }
       couple_today: { Args: { p_couple_id: string }; Returns: string }
       couple_week_start: { Args: { p_couple_id: string }; Returns: string }
+      delete_past_moments: { Args: Record<PropertyKey, never>; Returns: number }
       feature_enabled: { Args: { flag_key: string }; Returns: boolean }
       feature_enabled_for: {
         Args: { flag_key: string; uid: string }
